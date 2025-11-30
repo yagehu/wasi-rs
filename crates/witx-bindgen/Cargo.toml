@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 heck = "0.3"
-witx = { git = 'https://github.com/WebAssembly/WASI', rev = '0ba0c5e' }
+witx = { git = 'https://github.com/yagehu/WASI', branch = "yagehu/memory64" }
 cfg-if = "0.1"
 
 [features]

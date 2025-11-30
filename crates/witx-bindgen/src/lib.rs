@@ -20,11 +20,11 @@ use core::fmt;
 ",
     );
     for ty in doc.typenames() {
-        ty.render(&mut raw);
+        ty.render(&mut raw, witx::Abi::Preview1);
         raw.push_str("\n");
     }
     for m in doc.modules() {
-        m.render(&mut raw);
+        m.render(&mut raw, witx::Abi::Preview1);
         raw.push_str("\n");
     }
     for c in doc.constants() {
@@ -37,6 +37,29 @@ use core::fmt;
             c.value
         ));
     }
+
+    raw.push_str("mod memory64 {\n");
+
+    for ty in doc.typenames() {
+        ty.render(&mut raw, witx::Abi::Preview1Memory64);
+        raw.push_str("\n");
+    }
+    for m in doc.modules() {
+        m.render(&mut raw, witx::Abi::Preview1Memory64);
+        raw.push_str("\n");
+    }
+    for c in doc.constants() {
+        rustdoc(&c.docs, &mut raw);
+        raw.push_str(&format!(
+            "pub const {}_{}: {} = {};\n",
+            c.ty.as_str().to_shouty_snake_case(),
+            c.name.as_str().to_shouty_snake_case(),
+            c.ty.as_str().to_camel_case(),
+            c.value
+        ));
+    }
+
+    raw.push_str("}\n");
 
     let mut rustfmt = Command::new("rustfmt")
         .stdin(Stdio::piped())
@@ -62,31 +85,31 @@ use core::fmt;
 }
 
 trait Render {
-    fn render(&self, src: &mut String);
+    fn render(&self, src: &mut String, abi: witx::Abi);
 }
 
 impl Render for NamedType {
-    fn render(&self, src: &mut String) {
+    fn render(&self, src: &mut String, abi: witx::Abi) {
         let name = self.name.as_str();
         match &self.tref {
             TypeRef::Value(ty) => match &**ty {
-                Type::Record(s) => render_record(src, name, s),
+                Type::Record(s) => render_record(src, name, s, abi),
                 Type::Handle(h) => render_handle(src, name, h),
-                Type::Variant(h) => render_variant(src, name, h),
+                Type::Variant(h) => render_variant(src, name, h, abi),
                 Type::List { .. }
                 | Type::Pointer { .. }
                 | Type::ConstPointer { .. }
-                | Type::Builtin { .. } => render_alias(src, name, &self.tref),
+                | Type::Builtin { .. } => render_alias(src, name, &self.tref, abi),
             },
-            TypeRef::Name(_nt) => render_alias(src, name, &self.tref),
+            TypeRef::Name(_nt) => render_alias(src, name, &self.tref, abi),
         }
     }
 }
 
-fn render_record(src: &mut String, name: &str, s: &RecordDatatype) {
+fn render_record(src: &mut String, name: &str, s: &RecordDatatype, abi: witx::Abi) {
     if let Some(repr) = s.bitflags_repr() {
         src.push_str(&format!("pub type {} = ", name.to_camel_case()));
-        repr.render(src);
+        repr.render(src, abi);
         src.push(';');
         for (i, member) in s.members.iter().enumerate() {
             rustdoc(&member.docs, src);
@@ -111,17 +134,17 @@ fn render_record(src: &mut String, name: &str, s: &RecordDatatype) {
     for member in s.members.iter() {
         rustdoc(&member.docs, src);
         src.push_str("pub ");
-        member.name.render(src);
+        member.name.render(src, abi);
         src.push_str(": ");
-        member.tref.render(src);
+        member.tref.render(src, abi);
         src.push_str(",\n");
     }
     src.push_str("}");
 }
 
-fn render_variant(src: &mut String, name: &str, v: &Variant) {
+fn render_variant(src: &mut String, name: &str, v: &Variant, abi: witx::Abi) {
     if v.cases.iter().all(|c| c.tref.is_none()) {
-        return render_enum_like_variant(src, name, v);
+        return render_enum_like_variant(src, name, v, abi);
     }
     src.push_str("#[repr(C)]\n");
     src.push_str("#[derive(Copy, Clone)]\n");
@@ -130,9 +153,9 @@ fn render_variant(src: &mut String, name: &str, v: &Variant) {
         if let Some(ref tref) = case.tref {
             rustdoc(&case.docs, src);
             src.push_str("pub ");
-            case.name.render(src);
+            case.name.render(src, abi);
             src.push_str(": ");
-            tref.render(src);
+            tref.render(src, abi);
             src.push_str(",\n");
         }
     }
@@ -141,17 +164,17 @@ fn render_variant(src: &mut String, name: &str, v: &Variant) {
     src.push_str("#[derive(Copy, Clone)]\n");
     src.push_str(&format!("pub struct {} {{\n", name.to_camel_case()));
     src.push_str("pub tag: ");
-    v.tag_repr.render(src);
+    v.tag_repr.render(src, abi);
     src.push_str(",\n");
     src.push_str(&format!("pub u: {}U,\n", name.to_camel_case()));
     src.push_str("}\n");
 }
 
-fn render_enum_like_variant(src: &mut String, name: &str, s: &Variant) {
+fn render_enum_like_variant(src: &mut String, name: &str, s: &Variant, abi: witx::Abi) {
     src.push_str("#[repr(transparent)]\n");
     src.push_str("#[derive(Copy, Clone, Hash, Eq, PartialEq, Ord, PartialOrd)]\n");
     src.push_str(&format!("pub struct {}(", name.to_camel_case()));
-    s.tag_repr.render(src);
+    s.tag_repr.render(src, abi);
     src.push_str(");\n");
     for (i, variant) in s.cases.iter().enumerate() {
         rustdoc(&variant.docs, src);
@@ -170,7 +193,7 @@ fn render_enum_like_variant(src: &mut String, name: &str, s: &Variant) {
     src.push_str("{\n");
 
     src.push_str("pub const fn raw(&self) -> ");
-    s.tag_repr.render(src);
+    s.tag_repr.render(src, abi);
     src.push_str("{ self.0 }\n\n");
 
     src.push_str("pub fn name(&self) -> &'static str {\n");
@@ -234,7 +257,7 @@ fn render_enum_like_variant(src: &mut String, name: &str, s: &Variant) {
 }
 
 impl Render for IntRepr {
-    fn render(&self, src: &mut String) {
+    fn render(&self, src: &mut String, _abi: witx::Abi) {
         match self {
             IntRepr::U8 => src.push_str("u8"),
             IntRepr::U16 => src.push_str("u16"),
@@ -244,7 +267,7 @@ impl Render for IntRepr {
     }
 }
 
-fn render_alias(src: &mut String, name: &str, dest: &TypeRef) {
+fn render_alias(src: &mut String, name: &str, dest: &TypeRef, abi: witx::Abi) {
     src.push_str(&format!("pub type {}", name.to_camel_case()));
     if let Type::List(_) = &**dest.type_() {
         src.push_str("<'a>");
@@ -257,13 +280,13 @@ fn render_alias(src: &mut String, name: &str, dest: &TypeRef) {
     if name == "size" {
         src.push_str("usize");
     } else {
-        dest.render(src);
+        dest.render(src, abi);
     }
     src.push(';');
 }
 
 impl Render for TypeRef {
-    fn render(&self, src: &mut String) {
+    fn render(&self, src: &mut String, abi: witx::Abi) {
         match self {
             TypeRef::Name(t) => {
                 src.push_str(&t.name.as_str().to_camel_case());
@@ -272,34 +295,34 @@ impl Render for TypeRef {
                 }
             }
             TypeRef::Value(v) => match &**v {
-                Type::Builtin(t) => t.render(src),
+                Type::Builtin(t) => t.render(src, abi),
                 Type::List(t) => match &**t.type_() {
                     Type::Builtin(BuiltinType::Char) => src.push_str("&str"),
                     _ => {
                         src.push_str("&'a [");
-                        t.render(src);
+                        t.render(src, abi);
                         src.push_str("]");
                     }
                 },
                 Type::Pointer(t) => {
                     src.push_str("*mut ");
-                    t.render(src);
+                    t.render(src, abi);
                 }
                 Type::ConstPointer(t) => {
                     src.push_str("*const ");
-                    t.render(src);
+                    t.render(src, abi);
                 }
                 Type::Variant(v) if v.is_bool() => src.push_str("bool"),
                 Type::Variant(v) => match v.as_expected() {
                     Some((ok, err)) => {
                         src.push_str("Result<");
                         match ok {
-                            Some(ty) => ty.render(src),
+                            Some(ty) => ty.render(src, abi),
                             None => src.push_str("()"),
                         }
                         src.push_str(",");
                         match err {
-                            Some(ty) => ty.render(src),
+                            Some(ty) => ty.render(src, abi),
                             None => src.push_str("()"),
                         }
                         src.push_str(">");
@@ -311,7 +334,7 @@ impl Render for TypeRef {
                 Type::Record(r) if r.is_tuple() => {
                     src.push_str("(");
                     for member in r.members.iter() {
-                        member.tref.render(src);
+                        member.tref.render(src, abi);
                         src.push_str(",");
                     }
                     src.push_str(")");
@@ -323,7 +346,7 @@ impl Render for TypeRef {
 }
 
 impl Render for BuiltinType {
-    fn render(&self, src: &mut String) {
+    fn render(&self, src: &mut String, _abi: witx::Abi) {
         match self {
             // A C `char` in Rust we just interpret always as `u8`. It's
             // technically possible to use `std::os::raw::c_char` but that's
@@ -349,10 +372,10 @@ impl Render for BuiltinType {
 }
 
 impl Render for Module {
-    fn render(&self, src: &mut String) {
+    fn render(&self, src: &mut String, abi: witx::Abi) {
         // wrapper functions
         for f in self.funcs() {
-            render_highlevel(&f, &self.name, src);
+            render_highlevel(&f, &self.name, src, abi);
             src.push_str("\n\n");
         }
 
@@ -366,7 +389,7 @@ impl Render for Module {
         src.push_str("\")]\n");
         src.push_str("extern \"C\" {\n");
         for f in self.funcs() {
-            f.render(src);
+            f.render(src, abi);
             src.push_str("\n");
         }
         src.push_str("}");
@@ -374,13 +397,13 @@ impl Render for Module {
     }
 }
 
-fn render_highlevel(func: &InterfaceFunc, module: &Id, src: &mut String) {
+fn render_highlevel(func: &InterfaceFunc, module: &Id, src: &mut String, abi: witx::Abi) {
     let mut rust_name = String::new();
-    func.name.render(&mut rust_name);
+    func.name.render(&mut rust_name, abi);
     let rust_name = rust_name.to_snake_case();
     rustdoc(&func.docs, src);
-    rustdoc_params(&func.params, "Parameters", src);
-    rustdoc_params(&func.results, "Return", src);
+    rustdoc_params(&func.params, "Parameters", src, abi);
+    rustdoc_params(&func.results, "Return", src, abi);
 
     // Render the function and its arguments, and note that the arguments here
     // are the exact type name arguments as opposed to the pointer/length pair
@@ -400,9 +423,9 @@ fn render_highlevel(func: &InterfaceFunc, module: &Id, src: &mut String) {
 
     src.push_str("(");
     for param in func.params.iter() {
-        param.name.render(src);
+        param.name.render(src, abi);
         src.push_str(": ");
-        param.tref.render(src);
+        param.tref.render(src, abi);
         src.push_str(",");
     }
     src.push_str(")");
@@ -411,12 +434,12 @@ fn render_highlevel(func: &InterfaceFunc, module: &Id, src: &mut String) {
         0 => {}
         1 => {
             src.push_str(" -> ");
-            func.results[0].tref.render(src);
+            func.results[0].tref.render(src, abi);
         }
         _ => {
             src.push_str(" -> (");
             for result in func.results.iter() {
-                result.tref.render(src);
+                result.tref.render(src, abi);
                 src.push_str(", ");
             }
             src.push_str(")");
@@ -432,6 +455,7 @@ fn render_highlevel(func: &InterfaceFunc, module: &Id, src: &mut String) {
             block_storage: Vec::new(),
             blocks: Vec::new(),
         },
+        abi,
     );
 
     src.push_str("}");
@@ -482,6 +506,7 @@ impl Bindgen for Rust<'_> {
         inst: &Instruction<'_>,
         operands: &mut Vec<String>,
         results: &mut Vec<String>,
+        abi: witx::Abi,
     ) {
         let mut top_as = |cvt: &str| {
             let mut s = operands.pop().unwrap();
@@ -493,7 +518,7 @@ impl Bindgen for Rust<'_> {
         match inst {
             Instruction::GetArg { nth } => {
                 let mut s = String::new();
-                self.params[*nth].name.render(&mut s);
+                self.params[*nth].name.render(&mut s, abi);
                 results.push(s);
             }
             Instruction::AddrOf => {
@@ -512,6 +537,8 @@ impl Bindgen for Rust<'_> {
             | Instruction::I32FromS16
             | Instruction::I32FromU32
             | Instruction::I32FromBitflags { .. } => top_as("i32"),
+
+            Instruction::I64FromPointer | Instruction::I64FromConstPointer => top_as("i64"),
 
             Instruction::EnumLower { .. } => {
                 results.push(format!("{}.0 as i32", operands[0]));
@@ -585,7 +612,7 @@ impl Bindgen for Rust<'_> {
                 result.push_str(&operands[0]);
                 result.push_str(" as ");
                 match &**ty.type_() {
-                    Type::Variant(v) => v.tag_repr.render(&mut result),
+                    Type::Variant(v) => v.tag_repr.render(&mut result, abi),
                     _ => unreachable!(),
                 }
                 result.push_str(")");
@@ -634,7 +661,7 @@ impl Bindgen for Rust<'_> {
 }
 
 impl Render for InterfaceFunc {
-    fn render(&self, src: &mut String) {
+    fn render(&self, src: &mut String, abi: witx::Abi) {
         rustdoc(&self.docs, src);
         if self.name.as_str() != self.name.as_str().to_snake_case() {
             src.push_str("#[link_name = \"");
@@ -643,15 +670,15 @@ impl Render for InterfaceFunc {
         }
         src.push_str("pub fn ");
         let mut name = String::new();
-        self.name.render(&mut name);
+        self.name.render(&mut name, abi);
         src.push_str(to_rust_ident(&name.to_snake_case()));
 
-        let (params, results) = self.wasm_signature();
+        let (params, results) = self.wasm_signature(abi);
         assert!(results.len() <= 1);
         src.push_str("(");
         for (i, param) in params.iter().enumerate() {
             src.push_str(&format!("arg{}: ", i));
-            param.render(src);
+            param.render(src, abi);
             src.push_str(",");
         }
         src.push_str(")");
@@ -660,7 +687,7 @@ impl Render for InterfaceFunc {
             src.push_str(" -> !");
         } else if let Some(result) = results.get(0) {
             src.push_str(" -> ");
-            result.render(src);
+            result.render(src, abi);
         }
         src.push_str(";");
     }
@@ -676,13 +703,13 @@ fn to_rust_ident(name: &str) -> &str {
 }
 
 impl Render for Id {
-    fn render(&self, src: &mut String) {
+    fn render(&self, src: &mut String, _abi: witx::Abi) {
         src.push_str(to_rust_ident(self.as_str()))
     }
 }
 
 impl Render for WasmType {
-    fn render(&self, src: &mut String) {
+    fn render(&self, src: &mut String, _abi: witx::Abi) {
         match self {
             WasmType::I32 => src.push_str("i32"),
             WasmType::I64 => src.push_str("i64"),
@@ -707,7 +734,7 @@ fn rustdoc(docs: &str, dst: &mut String) {
     }
 }
 
-fn rustdoc_params(docs: &[InterfaceFuncParam], header: &str, dst: &mut String) {
+fn rustdoc_params(docs: &[InterfaceFuncParam], header: &str, dst: &mut String, abi: witx::Abi) {
     let docs = docs
         .iter()
         .filter(|param| param.docs.trim().len() > 0)
@@ -730,7 +757,7 @@ fn rustdoc_params(docs: &[InterfaceFuncParam], header: &str, dst: &mut String) {
             if header != "Return" {
                 if i == 0 {
                     dst.push_str("* `");
-                    param.name.render(dst);
+                    param.name.render(dst, abi);
                     dst.push_str("` - ");
                 } else {
                     dst.push_str("  ");
